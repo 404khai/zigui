@@ -351,11 +351,15 @@ pub fn editorTabMetrics(face: *const ttf.Font, px: f32) struct { space: f32, tab
     return .{ .space = space, .tab = space * editor_tab_size };
 }
 
+fn codepointAdvance(face: *const ttf.Font, px: f32, cp: u21) f32 {
+    const r = face.resolve(cp);
+    return @as(f32, @floatFromInt(r.face.advanceWidth(r.glyph))) * r.face.scaleForPixelSize(px);
+}
+
 /// Pixel width of `slice`, honoring tab stops (so `\t` advances to the next
 /// multiple of the tab width rather than drawing a `.notdef` box). Shared by the
 /// caret, selection, and click math so they all agree.
 pub fn editorPrefixWidth(face: *const ttf.Font, px: f32, slice: []const u8) f32 {
-    const sc = face.scaleForPixelSize(px);
     const tab_w = editorTabMetrics(face, px).tab;
     var x: f32 = 0;
     var i: usize = 0;
@@ -363,10 +367,10 @@ pub fn editorPrefixWidth(face: *const ttf.Font, px: f32, slice: []const u8) f32 
         const cp_len = std.unicode.utf8ByteSequenceLength(slice[i]) catch 1;
         const e = @min(i + cp_len, slice.len);
         if (slice[i] == '\t') {
-            x = (@floor(x / tab_w) + 1) * tab_w;
+            if (tab_w > 0) x = (@floor(x / tab_w) + 1) * tab_w;
         } else {
             const cp = std.unicode.utf8Decode(slice[i..e]) catch slice[i];
-            x += @as(f32, @floatFromInt(face.advanceWidth(face.glyphIndex(cp)))) * sc;
+            x += codepointAdvance(face, px, cp);
         }
         i = e;
     }
@@ -378,7 +382,6 @@ pub fn editorPrefixWidth(face: *const ttf.Font, px: f32, slice: []const u8) f32 
 /// to-position.
 pub fn caretInLine(face: *const ttf.Font, px: f32, line: []const u8, target_x: f32) usize {
     if (target_x <= 0) return 0;
-    const sc = face.scaleForPixelSize(px);
     const tab_w = editorTabMetrics(face, px).tab;
     var x: f32 = 0;
     var i: usize = 0;
@@ -386,9 +389,9 @@ pub fn caretInLine(face: *const ttf.Font, px: f32, line: []const u8, target_x: f
         const cp_len = std.unicode.utf8ByteSequenceLength(line[i]) catch 1;
         const e = @min(i + cp_len, line.len);
         const adv = if (line[i] == '\t')
-            (@floor(x / tab_w) + 1) * tab_w - x
+            if (tab_w > 0) (@floor(x / tab_w) + 1) * tab_w - x else 0
         else
-            @as(f32, @floatFromInt(face.advanceWidth(face.glyphIndex(std.unicode.utf8Decode(line[i..e]) catch line[i])))) * sc;
+            codepointAdvance(face, px, std.unicode.utf8Decode(line[i..e]) catch line[i]);
         if (target_x < x + adv / 2) return i; // nearer this cell's left edge
         x += adv;
         i = e;

@@ -261,3 +261,72 @@ test "integration: nav + tabs + sheet + material + a11y compose in one render" {
     try testing.expect(switched);
     try testing.expectEqual(@as(i64, 1), st.tab.get());
 }
+
+test "integration: editorPrefixWidth and caretInLine resolve fallback faces" {
+    const text_buffer = @import("components/text_buffer.zig");
+    const ttf = zigui.ttf;
+    const shape = zigui.shape;
+
+    const WideFallback = struct {
+        fn glyph(_: *const anyopaque, cp: u21) u16 {
+            return if (cp == 0x3042) 1 else 0; // 'あ'
+        }
+        fn adv(_: *const anyopaque, g: u16) u16 {
+            return if (g == 1) 2000 else 0; // 2em wide at units_per_em = 1000
+        }
+        fn rast(_: *const anyopaque, _: std.mem.Allocator, _: u16, _: f32) std.mem.Allocator.Error!ttf.RasterGlyph {
+            return .{ .width = 0, .height = 0, .data = &.{}, .left = 0, .top = 0, .advance = 0 };
+        }
+        const ext = ttf.External{ .ctx = undefined, .glyph_index = glyph, .advance_width = adv, .rasterize = rast };
+    };
+
+    var primary = try ttf.Font.parse(ttf.inter_ttf);
+    const fb = ttf.Font.fromExternal(&WideFallback.ext, 1000, 880, -120, 0);
+    primary.fallback = &fb;
+
+    const px: f32 = 16;
+    const line = "aあb";
+    const expected_w = shape.measureLineWidth(&primary, line, px);
+    try testing.expectApproxEqAbs(expected_w, text_buffer.editorPrefixWidth(&primary, px, line), 0.01);
+
+    const w_a = shape.measureLineWidth(&primary, "a", px);
+    const w_fb = shape.measureLineWidth(&primary, "あ", px);
+    try testing.expectApproxEqAbs(@as(f32, 32), w_fb, 0.01);
+
+    // Click in the left half of the fallback glyph -> caret before 'あ' (byte 1).
+    try testing.expectEqual(@as(usize, 1), text_buffer.caretInLine(&primary, px, line, w_a + w_fb * 0.4));
+    // Click in the right half of the fallback glyph -> caret after 'あ' (byte 4).
+    try testing.expectEqual(@as(usize, 4), text_buffer.caretInLine(&primary, px, line, w_a + w_fb * 0.6));
+    // Click past the end -> caret at line.len (byte 5).
+    try testing.expectEqual(line.len, text_buffer.caretInLine(&primary, px, line, expected_w + 10));
+}
+
+test "integration: editorPrefixWidth and caretInLine handle zero tab width without NaN" {
+    const text_buffer = @import("components/text_buffer.zig");
+    const ttf = zigui.ttf;
+
+    const ZeroSpace = struct {
+        fn glyph(_: *const anyopaque, cp: u21) u16 {
+            return switch (cp) {
+                ' ' => 1,
+                'a' => 2,
+                else => 0,
+            };
+        }
+        fn adv(_: *const anyopaque, g: u16) u16 {
+            return if (g == 2) 1000 else 0;
+        }
+        fn rast(_: *const anyopaque, _: std.mem.Allocator, _: u16, _: f32) std.mem.Allocator.Error!ttf.RasterGlyph {
+            return .{ .width = 0, .height = 0, .data = &.{}, .left = 0, .top = 0, .advance = 0 };
+        }
+        const ext = ttf.External{ .ctx = undefined, .glyph_index = glyph, .advance_width = adv, .rasterize = rast };
+    };
+
+    const face = ttf.Font.fromExternal(&ZeroSpace.ext, 1000, 880, -120, 0);
+    const px: f32 = 16;
+
+    try testing.expectEqual(@as(f32, 0), text_buffer.editorPrefixWidth(&face, 0, "a\tb"));
+    try testing.expectApproxEqAbs(@as(f32, 16), text_buffer.editorPrefixWidth(&face, px, "\ta"), 0.01);
+    try testing.expectEqual(@as(usize, 1), text_buffer.caretInLine(&face, px, "\ta", 1));
+    try testing.expectEqual(@as(usize, 2), text_buffer.caretInLine(&face, px, "\ta", 12));
+}
